@@ -28,12 +28,14 @@ description = "One core, L2 slice, default configuration."
 
 [variant.synth]
 top = "bp_unicore"
-language = "sv-2017"                     # sv-2017 | verilog-2005
+language = "sv-2017"                     # sv-2017 | verilog-2005 | vhdl-2008 | vhdl-1993
 files = "variants/unicore/synth.f"       # one path per line (blank lines and # comments allowed), in compilation order
 include_dirs = ["src/bp_common/src/include"]
 defines = { BP_CFG = "e_bp_unicore_cfg" }
 slang_flags = []                         # further slang options of `rtl-bench elaborate`, with the reason in a comment
 single_unit = false                      # true: one compilation unit for slang, so listed include files apply to the files after them
+vhdl_library = "work"                    # optional: VHDL library name for synthesis files (default: work)
+ghdl_flags = []                          # further GHDL options of `rtl-bench elaborate`, with the reason in a comment
 parameters = { }                         # top-level parameter overrides
 # Memories kept as macros: the module name pattern and the behavioural model that simulation uses.
 macros = [{ module = "bsg_mem_1rw_sync_mask_write_bit*", model = "src/basejump_stl/bsg_mem/bsg_mem_1rw_sync_mask_write_bit.sv" }]
@@ -58,19 +60,22 @@ false_paths = [{ from = "reset_i" }]
 sdc = []                                 # upstream SDC files, unmodified, if any
 
 [variant.sim]
-simulator = "verilator"
+simulator = "verilator"                  # verilator | ghdl
 top = "testbench"
 files = "variants/unicore/sim.f"         # testbench files (C++ files are passed by absolute path); the synthesis files are added first
 verilator = "${NAX_VERILATOR4}/bin/verilator"   # optional: the Verilator program of this variant (${NAME} is replaced); default: `verilator` of the PATH
 verilator_flags = []                     # Verilator options of this variant (a .vlt file goes here, before the sources), with the reason in a comment;
                                          # ${NAME} is replaced by an environment variable and ${DESIGN_DIR} by the absolute design directory;
                                          # --exe: the design has its own C++ main (built with --cc --build instead of --binary)
+vhdl_library = "work"                    # optional: VHDL library name for simulation files (defaults to synth.vhdl_library or work)
+vhdl_libraries = { }                     # optional: extra VHDL libraries for simulation (library name -> file list path)
+ghdl_flags = []                          # further GHDL options for this variant
 standalone = false                       # true: the simulation lists all its files in `files` and takes none from the synthesis view
 include_dirs = []                        # include directories of the simulation, after those of the synthesis view
 undefine = []                            # names of synthesis defines that the simulation does not inherit
 exclude = []                             # synthesis files that the simulation leaves out (a generated synthesis wrapper)
 defines = { }                            # value "" defines a macro without a value
-parameters = { }                         # parameter overrides of the simulation top
+parameters = { }                         # parameter overrides of the simulation top (for ghdl, passed at run time as -gNAME=VALUE)
 dut = "testbench.wrapper.dut"            # instance path of the synthesis top
 support = []                             # files needed at run time: scripts, makefiles, headers
 path = []                                # directories appended to PATH when a workload runs
@@ -108,7 +113,7 @@ activity = { start = "roi_begin", stop = "roi_end" }   # markers for switching a
 | `kind` | keys | passes when |
 |---|---|---|
 | `exit_code` | `value` | the simulator exits with `value` |
-| `stdout` | `contains` | the simulator exits with 0 and its output contains `contains` |
+| `stdout` | `contains`, optional `exit_code` (default 0) | the simulator exits with `exit_code` and its output contains `contains` |
 | `uart` | `contains` | the simulator exits with 0 and the file `sim.uart_file` of the run directory contains `contains` |
 | `signature` | `reference` | the signature equals the reference file (parsed; `rtl-bench sim` does not run it yet) |
 | `cocotb` | `cases` | no test case of the `results.xml` of the run failed or errored, and exactly `cases` passed (cocotb lists the test cases that the filter leaves out, and those that upstream skips, as skipped; they do not count) |

@@ -298,6 +298,7 @@
           packages = with pkgs; [
             verilator
             slang
+            ghdl-llvm
             cargo
             rustc
             clippy

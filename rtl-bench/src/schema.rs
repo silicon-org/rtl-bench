@@ -80,6 +80,33 @@ pub enum Language {
     Sv2017,
     #[serde(rename = "verilog-2005")]
     Verilog2005,
+    #[serde(rename = "vhdl-2008")]
+    Vhdl2008,
+    #[serde(rename = "vhdl-1993")]
+    Vhdl1993,
+}
+
+impl Language {
+    pub fn is_vhdl(self) -> bool {
+        matches!(self, Language::Vhdl2008 | Language::Vhdl1993)
+    }
+
+    pub fn ghdl_std(self) -> Option<&'static str> {
+        match self {
+            Language::Vhdl2008 => Some("08"),
+            Language::Vhdl1993 => Some("93"),
+            Language::Sv2017 | Language::Verilog2005 => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Language::Sv2017 => "sv-2017",
+            Language::Verilog2005 => "verilog-2005",
+            Language::Vhdl2008 => "vhdl-2008",
+            Language::Vhdl1993 => "vhdl-1993",
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -104,6 +131,11 @@ pub struct Synth {
     /// Further slang options for `rtl-bench elaborate`, with the reason in a comment.
     #[serde(default)]
     pub slang_flags: Vec<String>,
+    /// VHDL library name for synthesis files (default: `work`).
+    pub vhdl_library: Option<String>,
+    /// Further GHDL options for `rtl-bench elaborate`, with the reason in a comment.
+    #[serde(default)]
+    pub ghdl_flags: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -178,6 +210,14 @@ pub struct Sim {
     /// Extra Verilator options for this variant.
     #[serde(default)]
     pub verilator_flags: Vec<String>,
+    /// VHDL library name for simulation files (defaults to `synth.vhdl_library` or `work`).
+    pub vhdl_library: Option<String>,
+    /// Extra VHDL libraries needed by simulation: library name to file list path.
+    #[serde(default)]
+    pub vhdl_libraries: BTreeMap<String, String>,
+    /// Extra GHDL options for this variant.
+    #[serde(default)]
+    pub ghdl_flags: Vec<String>,
     /// Names of synthesis defines that the simulation does not inherit.
     #[serde(default)]
     pub undefine: Vec<String>,
@@ -276,6 +316,8 @@ pub enum Pass {
     },
     Stdout {
         contains: String,
+        #[serde(default)]
+        exit_code: i32,
     },
     Uart {
         contains: String,
@@ -308,7 +350,8 @@ mod tests {
         assert_eq!(
             p,
             Pass::Stdout {
-                contains: "ok".into()
+                contains: "ok".into(),
+                exit_code: 0,
             }
         );
         let err = toml::from_str::<Pass>("kind = \"exit_code\"\nvalue = 0\nextra = 1")

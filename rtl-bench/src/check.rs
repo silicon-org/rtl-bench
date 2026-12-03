@@ -260,11 +260,31 @@ pub fn check_design(l: &Loaded) -> Vec<String> {
         // simulation view
         let mk = format!("{vk}.sim");
         let sim = &v.sim;
-        if sim.simulator != "verilator" {
+        if sim.simulator != "verilator" && sim.simulator != "ghdl" {
             e.add(
                 &format!("{mk}.simulator"),
-                format!("`{}` is not supported, only `verilator`", sim.simulator),
+                format!(
+                    "`{}` is not supported, only `verilator` or `ghdl`",
+                    sim.simulator
+                ),
             );
+        }
+        if v.synth.language.is_vhdl() && sim.simulator == "verilator" {
+            e.add(
+                &format!("{mk}.simulator"),
+                "a VHDL variant needs simulator = \"ghdl\"",
+            );
+        }
+        if !v.synth.language.is_vhdl() && sim.simulator == "ghdl" {
+            e.add(
+                &format!("{mk}.simulator"),
+                "simulator = \"ghdl\" needs a VHDL language",
+            );
+        }
+        for (lib, list) in &sim.vhdl_libraries {
+            let lib_files = read_paths(&mut e, dir, &format!("{mk}.vhdl_libraries.{lib}"), list);
+            listed.extend(lib_files.iter().map(|s| norm(s)));
+            listed.insert(norm(list));
         }
         let sim_list = read_paths(&mut e, dir, &format!("{mk}.files"), &sim.files);
         listed.extend(sim_list.iter().map(|s| norm(s)));
@@ -477,7 +497,7 @@ pub fn check_design(l: &Loaded) -> Vec<String> {
                     &mut listed,
                 ),
                 Pass::Cocotb { cases: 0 } => e.add(&format!("{wk}.pass.cases"), "must be above 0"),
-                Pass::Stdout { contains } | Pass::Uart { contains } if contains.is_empty() => {
+                Pass::Stdout { contains, .. } | Pass::Uart { contains } if contains.is_empty() => {
                     e.add(&format!("{wk}.pass.contains"), "must not be empty")
                 }
                 _ => {}
@@ -737,6 +757,7 @@ pub fn licence_matches(expr: &str, text: &str) -> bool {
         "ISC" => has("Permission to use, copy, modify, and/or distribute this software"),
         "CERN-OHL-S-2.0" => has("CERN Open Hardware Licence Version 2 - Strongly Reciprocal"),
         "MulanPSL-2.0" => has("Mulan Permissive Software License") && has("Mulan PSL v2"),
+        "CC-BY-4.0" => has("CC-BY 4.0") || has("Creative Commons Attribution 4.0"),
         _ => false,
     }
 }
@@ -1428,5 +1449,34 @@ timeout_s = 60
         assert!(run(&t)
             .iter()
             .any(|m| m.contains("workload[0].image") && m.contains("needs an image")));
+    }
+
+    #[test]
+    fn vhdl_design_and_ghdl_simulator_are_checked() {
+        let t = good();
+        edit(&t, "language = \"sv-2017\"", "language = \"vhdl-2008\"");
+        assert!(run(&t)
+            .iter()
+            .any(|m| m.contains("sim.simulator") && m.contains("ghdl")));
+        edit(&t, "simulator = \"verilator\"", "simulator = \"ghdl\"");
+        assert!(run(&t).is_empty(), "{:?}", run(&t));
+        let t = good();
+        edit(&t, "simulator = \"verilator\"", "simulator = \"ghdl\"");
+        assert!(run(&t)
+            .iter()
+            .any(|m| m.contains("sim.simulator") && m.contains("VHDL language")));
+    }
+
+    #[test]
+    fn cc_by_4_0_text_is_recognised() {
+        assert!(licence_matches(
+            "CC-BY-4.0",
+            "This softcore is licensed under the CC-BY 4.0 license."
+        ));
+        assert!(licence_matches(
+            "CC-BY-4.0",
+            "Creative Commons Attribution 4.0 International"
+        ));
+        assert!(!licence_matches("CC-BY-4.0", "MIT License"));
     }
 }

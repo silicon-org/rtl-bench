@@ -105,6 +105,8 @@ struct VariantEntry {
     upstream_commit: String,
     top: String,
     language: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vhdl_library: Option<String>,
     synthesis_files: String,
     include_dirs: Vec<String>,
     defines: BTreeMap<String, String>,
@@ -159,7 +161,7 @@ struct WorkloadEntry {
 fn pass_text(p: &Pass) -> String {
     match p {
         Pass::ExitCode { value } => format!("exit_code {value}"),
-        Pass::Stdout { contains } => format!("stdout contains {contains:?}"),
+        Pass::Stdout { contains, .. } => format!("stdout contains {contains:?}"),
         Pass::Uart { contains } => format!("uart contains {contains:?}"),
         Pass::Signature { reference } => format!("signature {reference}"),
         Pass::Cocotb { cases } => format!("cocotb {cases} cases pass"),
@@ -179,10 +181,8 @@ fn variant_entry(l: &Loaded, v: &Variant) -> VariantEntry {
         upstream: l.file.source.repository.clone(),
         upstream_commit: l.file.source.commit.clone(),
         top: v.synth.top.clone(),
-        language: match v.synth.language {
-            crate::schema::Language::Sv2017 => "sv-2017".into(),
-            crate::schema::Language::Verilog2005 => "verilog-2005".into(),
-        },
+        language: v.synth.language.as_str().into(),
+        vhdl_library: v.synth.vhdl_library.clone(),
         synthesis_files: p(&v.synth.files),
         include_dirs: v.synth.include_dirs.iter().map(p).collect(),
         defines: v.synth.defines.clone(),
