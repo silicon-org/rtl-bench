@@ -27,6 +27,12 @@ fn newest(dir: &Path, v: &Variant, files: &[String]) -> Result<SystemTime, Strin
     for l in [&v.synth.files, &v.sim.files] {
         paths.push(dir.join(l));
     }
+    for list in v.sim.vhdl_libraries.values() {
+        paths.push(dir.join(list));
+        for f in read_list(dir, list)? {
+            paths.push(dir.join(f));
+        }
+    }
     for inc in &v.synth.include_dirs {
         if let Ok(rd) = fs::read_dir(dir.join(inc)) {
             paths.extend(rd.filter_map(|e| e.ok()).map(|e| e.path()));
@@ -99,8 +105,11 @@ pub fn source_arg(design_dir: &Path, file: &str) -> String {
     }
 }
 
-/// Build the simulation view with Verilator. Returns the path of the executable.
+/// Build the simulation view with Verilator or GHDL. Returns the path of the executable.
 pub fn build(root: &Path, l: &Loaded, v: &Variant, full_id: &str) -> Result<PathBuf, String> {
+    if v.sim.simulator == "ghdl" {
+        return build_ghdl(root, l, v, full_id);
+    }
     let files = sim_files(&l.dir, v)?;
     let mdir = root.join("build").join(full_id);
     let exe = mdir.join(format!("V{}", v.sim.top));
@@ -177,6 +186,137 @@ pub fn build(root: &Path, l: &Loaded, v: &Variant, full_id: &str) -> Result<Path
     Ok(exe)
 }
 
+/// Build a VHDL simulation view with GHDL (LLVM backend). Returns the path of the executable.
+fn build_ghdl(root: &Path, l: &Loaded, v: &Variant, full_id: &str) -> Result<PathBuf, String> {
+    let std = v
+        .synth
+        .language
+        .ghdl_std()
+        .ok_or("simulator = \"ghdl\" requires a VHDL language")?;
+    let lib = v
+        .sim
+        .vhdl_library
+        .as_deref()
+        .or(v.synth.vhdl_library.as_deref())
+        .unwrap_or("work");
+    let files = sim_files(&l.dir, v)?;
+    let mdir = root.join("build").join(full_id);
+    let exe = mdir.join(&v.sim.top);
+    if let (Ok(built), Ok(inputs)) = (
+        fs::metadata(&exe).and_then(|m| m.modified()),
+        newest(&l.dir, v, &files),
+    ) {
+        if built > inputs {
+            return Ok(exe);
+        }
+    }
+    let _ = fs::remove_dir_all(&mdir);
+    fs::create_dir_all(&mdir).map_err(|e| format!("{}: {e}", mdir.display()))?;
+
+    let mut vhdl_files = Vec::new();
+    let mut c_files = Vec::new();
+    for f in &files {
+        let is_c = matches!(
+            Path::new(f).extension().and_then(|e| e.to_str()),
+            Some("c" | "cc" | "cpp" | "cxx")
+        );
+        if is_c {
+            c_files.push(f.clone());
+        } else {
+            vhdl_files.push(f.clone());
+        }
+    }
+
+    eprintln!(
+        "building {full_id} with ghdl ({} VHDL files, {} C files)",
+        vhdl_files.len(),
+        c_files.len()
+    );
+    let t = Instant::now();
+
+    // Extra VHDL libraries (for example unisim) analyzed first.
+    for (ext_lib, list_path) in &v.sim.vhdl_libraries {
+        let lib_files = read_list(&l.dir, list_path)?;
+        let mut cmd = Command::new("ghdl");
+        cmd.current_dir(&l.dir)
+            .args(["-a", &format!("--std={std}"), &format!("--work={ext_lib}")])
+            .arg(format!("--workdir={}", mdir.display()));
+        for flag in &v.sim.ghdl_flags {
+            cmd.arg(expand_env(flag, &l.dir)?);
+        }
+        cmd.args(&lib_files);
+        let status = cmd
+            .status()
+            .map_err(|e| format!("cannot run ghdl -a for library {ext_lib}: {e}"))?;
+        if !status.success() {
+            return Err(format!("ghdl -a (library {ext_lib}) failed ({status})"));
+        }
+    }
+
+    // Compile any C helper files (VHPIDIRECT / VHPI) into object files.
+    let mut obj_files = Vec::new();
+    for (i, cf) in c_files.iter().enumerate() {
+        let stem = Path::new(cf)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("obj");
+        let obj = mdir.join(format!("{i}_{stem}.o"));
+        let mut cc = Command::new("cc");
+        cc.current_dir(&l.dir).args(["-O2", "-Wall", "-c"]);
+        for inc in v.synth.include_dirs.iter().chain(&v.sim.include_dirs) {
+            cc.arg(format!("-I{inc}"));
+        }
+        cc.arg(cf).arg("-o").arg(&obj);
+        let status = cc
+            .status()
+            .map_err(|e| format!("cannot run cc on {cf}: {e}"))?;
+        if !status.success() {
+            return Err(format!("cc failed on {cf} ({status})"));
+        }
+        obj_files.push(obj);
+    }
+
+    // Analyze the design and testbench VHDL files.
+    let mut analyze = Command::new("ghdl");
+    analyze
+        .current_dir(&l.dir)
+        .args(["-a", &format!("--std={std}"), &format!("--work={lib}")])
+        .arg(format!("--workdir={}", mdir.display()))
+        .arg(format!("-P{}", mdir.display()));
+    for flag in &v.sim.ghdl_flags {
+        analyze.arg(expand_env(flag, &l.dir)?);
+    }
+    analyze.args(&vhdl_files);
+    let status = analyze
+        .status()
+        .map_err(|e| format!("cannot run ghdl -a: {e}"))?;
+    if !status.success() {
+        return Err(format!("ghdl -a failed ({status})"));
+    }
+
+    // Elaborate and link into the executable.
+    let mut elab = Command::new("ghdl");
+    elab.current_dir(&mdir)
+        .args(["-e", &format!("--std={std}"), &format!("--work={lib}")])
+        .arg(format!("--workdir={}", mdir.display()))
+        .arg(format!("-P{}", mdir.display()));
+    for flag in &v.sim.ghdl_flags {
+        elab.arg(expand_env(flag, &l.dir)?);
+    }
+    for obj in &obj_files {
+        elab.arg(format!("-Wl,{}", obj.display()));
+    }
+    elab.arg("-o").arg(&exe).arg(&v.sim.top);
+    let status = elab
+        .status()
+        .map_err(|e| format!("cannot run ghdl -e: {e}"))?;
+    if !status.success() {
+        return Err(format!("ghdl -e failed ({status})"));
+    }
+    eprintln!("built in {:.1} s", t.elapsed().as_secs_f64());
+    Ok(exe)
+}
+
 pub struct Outcome {
     pub passed: bool,
     pub message: String,
@@ -194,9 +334,12 @@ pub fn check_pass(
             Some(c) if c == *value => Ok(()),
             other => Err(format!("exit code {other:?}, expected {value}")),
         },
-        Pass::Stdout { contains } => {
-            if exit_code != Some(0) {
-                Err(format!("exit code {exit_code:?}, expected 0"))
+        Pass::Stdout {
+            contains,
+            exit_code: want,
+        } => {
+            if exit_code != Some(*want) {
+                Err(format!("exit code {exit_code:?}, expected {want}"))
             } else if output.contains(contains.as_str()) {
                 Ok(())
             } else {
@@ -466,14 +609,17 @@ fn run_cocotb(
     );
     let t = Instant::now();
     let build_log = mdir.join("build.log");
+    let build_err = mdir.join("build.err");
     let (status, _, _) = run_logged(
         &mut make(Some(&sim_build.join("Vtop").to_string_lossy())),
         &build_log,
+        &build_err,
         None,
     )
     .map_err(|e| format!("cannot run make: {e}"))?;
     if !status.success() {
-        let text = fs::read_to_string(&build_log).unwrap_or_default();
+        let mut text = fs::read_to_string(&build_log).unwrap_or_default();
+        text.push_str(&fs::read_to_string(&build_err).unwrap_or_default());
         let lines: Vec<&str> = text.lines().collect();
         let tail = lines[lines.len().saturating_sub(40)..].join("\n");
         return Err(format!(
@@ -484,8 +630,10 @@ fn run_cocotb(
     eprintln!("built in {:.1} s", t.elapsed().as_secs_f64());
 
     let log_path = run_dir.join("output.log");
-    let (_status, timed_out, seconds) = run_logged(&mut make(None), &log_path, w.timeout_s)
-        .map_err(|e| format!("cannot run make: {e}"))?;
+    let err_path = run_dir.join("stderr.log");
+    let (_status, timed_out, seconds) =
+        run_logged(&mut make(None), &log_path, &err_path, w.timeout_s)
+            .map_err(|e| format!("cannot run make: {e}"))?;
     let mut summary = format!("{full_id} {}: run time {seconds:.2} s", w.id);
     let result = if timed_out {
         Err(format!(
@@ -537,16 +685,17 @@ pub fn find_cycles(pattern: &str, output: &str) -> Result<u64, String> {
         .map_err(|e| format!("cycle count `{}`: {e}", &c[1]))
 }
 
-/// Run a command with stdout and stderr in a log file, killing it after `timeout_s` seconds.
+/// Run a command with stdout and stderr in separate log files, killing it after `timeout_s` seconds.
 /// Returns the exit status, whether the timeout hit, and the wall time in seconds.
 fn run_logged(
     cmd: &mut Command,
-    log_path: &Path,
+    stdout_path: &Path,
+    stderr_path: &Path,
     timeout_s: Option<u64>,
 ) -> Result<(std::process::ExitStatus, bool, f64), String> {
-    let log = File::create(log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
-    cmd.stdout(log.try_clone().map_err(|e| e.to_string())?)
-        .stderr(log);
+    let out = File::create(stdout_path).map_err(|e| format!("{}: {e}", stdout_path.display()))?;
+    let err = File::create(stderr_path).map_err(|e| format!("{}: {e}", stderr_path.display()))?;
+    cmd.stdout(out).stderr(err);
     let t = Instant::now();
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     let mut timed_out = false;
@@ -620,6 +769,11 @@ pub fn run_workload(root: &Path, full_id: &str, workload: &str) -> Result<Outcom
             return Err(format!("prepare: `{}` failed ({status})", words.join(" ")));
         }
     }
+    if v.sim.simulator == "ghdl" {
+        for (k, val) in &v.sim.parameters {
+            cmd.arg(format!("-g{k}={}", subst(val)?));
+        }
+    }
     for a in v.sim.args.iter().chain(&w.args) {
         cmd.arg(subst(a)?);
     }
@@ -637,11 +791,22 @@ pub fn run_workload(root: &Path, full_id: &str, workload: &str) -> Result<Outcom
         );
     }
     let log_path = run_dir.join("output.log");
-    let (status, timed_out, seconds) = run_logged(&mut cmd, &log_path, w.timeout_s)
+    let err_path = run_dir.join("stderr.log");
+    let (status, timed_out, seconds) = run_logged(&mut cmd, &log_path, &err_path, w.timeout_s)
         .map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
-    let output =
+    let stdout =
         String::from_utf8_lossy(&fs::read(&log_path).map_err(|e| e.to_string())?).into_owned();
-    print!("{output}");
+    let stderr =
+        String::from_utf8_lossy(&fs::read(&err_path).map_err(|e| e.to_string())?).into_owned();
+    print!("{stdout}");
+    eprint!("{stderr}");
+    let output = if stderr.is_empty() {
+        stdout
+    } else if stdout.is_empty() {
+        stderr
+    } else {
+        format!("{stdout}\n{stderr}")
+    };
 
     let mut result = if timed_out {
         Err(format!(
@@ -681,10 +846,13 @@ pub fn run_workload(root: &Path, full_id: &str, workload: &str) -> Result<Outcom
     })
 }
 
-/// Run slang on the synthesis view. Returns whether it succeeded.
+/// Run slang (SystemVerilog/Verilog) or GHDL (VHDL) on the synthesis view. Returns whether it succeeded.
 pub fn elaborate(root: &Path, full_id: &str) -> Result<bool, String> {
     let (l, vi) = find_variant(root, full_id)?;
     let v = &l.file.variant[vi];
+    if let Some(std) = v.synth.language.ghdl_std() {
+        return elaborate_ghdl(root, &l, v, full_id, std);
+    }
     let files = read_list(&l.dir, &v.synth.files)?;
     let mut cmd = Command::new("slang");
     cmd.current_dir(&l.dir).args(["--top", &v.synth.top]);
@@ -713,6 +881,58 @@ pub fn elaborate(root: &Path, full_id: &str) -> Result<bool, String> {
     }
     cmd.args(&files);
     let status = cmd.status().map_err(|e| format!("cannot run slang: {e}"))?;
+    Ok(status.success())
+}
+
+fn elaborate_ghdl(
+    root: &Path,
+    l: &Loaded,
+    v: &Variant,
+    full_id: &str,
+    std: &str,
+) -> Result<bool, String> {
+    let files = read_list(&l.dir, &v.synth.files)?;
+    let lib = v.synth.vhdl_library.as_deref().unwrap_or("work");
+    let edir = root.join("build").join(full_id).join("elab");
+    let _ = fs::remove_dir_all(&edir);
+    fs::create_dir_all(&edir).map_err(|e| format!("{}: {e}", edir.display()))?;
+
+    let mut analyze = Command::new("ghdl");
+    analyze
+        .current_dir(&l.dir)
+        .args(["-a", &format!("--std={std}"), &format!("--work={lib}")])
+        .arg(format!("--workdir={}", edir.display()));
+    for flag in &v.synth.ghdl_flags {
+        analyze.arg(expand_env(flag, &l.dir)?);
+    }
+    analyze.args(&files);
+    let status = analyze
+        .status()
+        .map_err(|e| format!("cannot run ghdl -a: {e}"))?;
+    if !status.success() {
+        return Ok(false);
+    }
+
+    let mut synth = Command::new("ghdl");
+    synth
+        .current_dir(&l.dir)
+        .args([
+            "--synth",
+            "--out=none",
+            &format!("--std={std}"),
+            &format!("--work={lib}"),
+        ])
+        .arg(format!("--workdir={}", edir.display()));
+    for flag in &v.synth.ghdl_flags {
+        synth.arg(expand_env(flag, &l.dir)?);
+    }
+    for (k, val) in &v.synth.parameters {
+        synth.arg(format!("-g{k}={val}"));
+    }
+    synth.arg(&v.synth.top);
+    let status = synth
+        .status()
+        .map_err(|e| format!("cannot run ghdl --synth: {e}"))?;
     Ok(status.success())
 }
 
@@ -792,6 +1012,7 @@ mod tests {
     fn stdout_check_needs_the_text_and_a_clean_exit() {
         let p = Pass::Stdout {
             contains: "SUCCESS".into(),
+            exit_code: 0,
         };
         assert!(check_pass(&p, Some(0), "x\nSUCCESS! done\n", "").is_ok());
         let err = check_pass(&p, Some(0), "FAIL: 1 test", "").unwrap_err();
