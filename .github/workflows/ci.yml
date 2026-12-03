@@ -110,6 +110,10 @@ jobs:
             workloads: ""
           - variant: occamy.q2c2
             workloads: ""
+          - variant: neorv32.default
+            workloads: hello_world
+          - variant: microwatt.core
+            workloads: test_branch_alias test_misc test_hash
     steps:
       - name: Free disk space
         run: |

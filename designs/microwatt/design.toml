@@ -1,0 +1,63 @@
+[design]
+id = "microwatt"
+name = "Microwatt"
+description = "Open 64-bit OpenPOWER ISA 3.0 processor core with caches, FPU, MMU and Wishbone bus, in VHDL-2008."
+
+[source]
+repository = "https://github.com/antonblanchard/microwatt"
+commit = "f341bed306a9a7281bf65200df8cc1f0a002617d"
+mode = "vendored"
+licence = "CC-BY-4.0"
+licence_files = ["src/LICENSE"]
+
+[[variant]]
+id = "core"
+description = "Single-core 64-bit OpenPOWER CPU with FPU, BTC, 64-line 2-way I/D caches and MMU: the default core configuration."
+
+# Synthesis top: `core` (`core.vhdl`), the exact `core_files` list of upstream's Makefile
+# (pure VHDL-2008, no simulation helpers or FPGA wrappers).
+[variant.synth]
+top = "core"
+language = "vhdl-2008"
+files = "variants/core/synth.f"
+
+# No period and no I/O delays yet. Microwatt core has one clock input.
+[[variant.clock]]
+name = "clk"
+port = "clk"
+
+[variant.constraints]
+resets = ["rst"]
+
+# Simulation: upstream's `core_tb` target of Makefile (soc + sim_bram + sim_console + sim_jtag +
+# VHPIDIRECT C helpers + sim-unisim library). `core_tb` reads `main_ram.bin` from the run directory.
+[variant.sim]
+simulator = "ghdl"
+top = "core_tb"
+files = "variants/core/sim.f"
+standalone = true
+vhdl_libraries = { unisim = "variants/core/unisim.f" }
+dut = "core_tb.soc0.core0"
+support = ["src/sim_vhpi_c.h"]
+prepare = [["cp", "{image}", "main_ram.bin"]]
+args = ["--ieee-asserts=disable"]
+
+# Microwatt's cr_file.vhdl terminates every test with `assert false report "end of test" severity failure`,
+# so GHDL exits with code 1 after printing the console pass lines to stderr.
+[[variant.sim.workload]]
+id = "test_branch_alias"
+image = "sim/test_branch_alias.bin"
+pass = { kind = "stdout", contains = "test 01:PASS", exit_code = 1 }
+timeout_s = 60
+
+[[variant.sim.workload]]
+id = "test_misc"
+image = "sim/test_misc.bin"
+pass = { kind = "stdout", contains = "Test 08:PASS", exit_code = 1 }
+timeout_s = 60
+
+[[variant.sim.workload]]
+id = "test_hash"
+image = "sim/test_hash.bin"
+pass = { kind = "stdout", contains = "test 04:PASS", exit_code = 1 }
+timeout_s = 60
