@@ -1,0 +1,49 @@
+[design]
+id = "neorv32"
+name = "NEORV32"
+description = "Open 32-bit RISC-V (RV32I/IMAC) microcontroller-class processor SoC with caches, peripherals and Wishbone/XBUS, in VHDL-2008."
+
+[source]
+repository = "https://github.com/stnolting/neorv32"
+commit = "cae866608c89e65bb417379e63b53f12b842d3a3"
+mode = "vendored"
+licence = "BSD-3-Clause"
+licence_files = ["src/LICENSE"]
+
+[[variant]]
+id = "default"
+description = "Full NEORV32 processor top (neorv32_top) with its default generic configuration."
+
+# Synthesis top: `neorv32_top` (`src/rtl/core/neorv32_top.vhd`), the exact 54-file list of
+# upstream `rtl/file_list_core.f`, analyzed into library `neorv32`.
+[variant.synth]
+top = "neorv32_top"
+language = "vhdl-2008"
+vhdl_library = "neorv32"
+files = "variants/default/synth.f"
+
+# No period and no I/O delays yet. NEORV32 has one global clock input.
+[[variant.clock]]
+name = "clk"
+port = "clk_i"
+
+[variant.constraints]
+resets = ["rstn_i"]
+
+# Simulation: upstream's `neorv32_tb` (`src/sim/neorv32_tb.vhd`), booting directly from external
+# XBUS memory A (`BOOT_MODE_SELECT = 1`, `IMEM_EN = false`, `EXT_MEM_A_EN = true`,
+# `EXT_MEM_A_FILE = {image}`). UART0 simulation mode logs to `neorv32.uart0_sim_mode.text.out`.
+[variant.sim]
+simulator = "ghdl"
+top = "neorv32_tb"
+vhdl_library = "neorv32"
+files = "variants/default/sim.f"
+dut = "neorv32_tb.neorv32_top_inst"
+parameters = { JTAG_TESTS_EN = "false", SMC_PSRAM_EN = "false", DUAL_CORE_EN = "false", BOOT_MODE_SELECT = "1", IMEM_EN = "false", EXT_MEM_A_EN = "true", EXT_MEM_A_SIZE = "65536", EXT_MEM_A_LATE = "1", EXT_MEM_A_FILE = "{image}", TRACE_SIMLOG_EN = "false" }
+args = ["--max-stack-alloc=0", "--ieee-asserts=disable", "--assert-level=error", "--stop-time=1200us"]
+
+[[variant.sim.workload]]
+id = "hello_world"
+image = "sim/hello_world.hex"
+pass = { kind = "stdout", contains = "Hello world! :)" }
+timeout_s = 180
